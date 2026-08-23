@@ -105,9 +105,20 @@ namespace RoundedTB
 
         }
 
-        public static bool SetWorkspace(LocalPInvoke.RECT rect)
+        /// <summary>
+        /// Sets the work area rect.
+        /// </summary>
+        /// <param name="broadcast">
+        /// Whether to notify other windows of the change (SPIF_SENDWININICHANGE). Leave this on for the normal,
+        /// taskbar-reserved rect - that's the well-tested path other features rely on. Turn it off when handing
+        /// back space the taskbar isn't using (Dynamic mode): the new rect still takes effect immediately either
+        /// way, but broadcasting it prompts Explorer to "correct" it straight back to its own reserved rect,
+        /// undoing the change within moments of applying it.
+        /// </param>
+        public static bool SetWorkspace(LocalPInvoke.RECT rect, bool broadcast = true)
         {
-            bool result = LocalPInvoke.SystemParametersInfo(LocalPInvoke.SPI_SETWORKAREA, 0, ref rect, LocalPInvoke.SPIF_change);
+            int flags = broadcast ? LocalPInvoke.SPIF_change : 0;
+            bool result = LocalPInvoke.SystemParametersInfo(LocalPInvoke.SPI_SETWORKAREA, 0, ref rect, flags);
             if (!result)
             {
                 // Get error

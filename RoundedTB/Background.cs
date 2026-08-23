@@ -101,6 +101,10 @@ namespace RoundedTB
                             // Forcefully reset taskbars if the taskbar count or main taskbar handle has changed
                             taskbars = Taskbar.GenerateTaskbarInfo();
                             Debug.WriteLine("Regenerating taskbar info");
+                            if (settings.IsDynamic)
+                            {
+                                Taskbar.SetAppBarReservation(taskbars, false);
+                            }
                         }
 
                         for (int current = 0; current < taskbars.Count; current++)
@@ -109,6 +113,10 @@ namespace RoundedTB
                             {
                                 taskbars = Taskbar.GenerateTaskbarInfo();
                                 Debug.WriteLine("Regenerating taskbar info due to a missing handle");
+                                if (settings.IsDynamic)
+                                {
+                                    Taskbar.SetAppBarReservation(taskbars, false);
+                                }
                                 break;
                             }
                             // Get the latest quick details of this taskbar
@@ -123,6 +131,43 @@ namespace RoundedTB
                                     Taskbar.ResetTaskbar(taskbars[current], settings);
                                     taskbars[current].Ignored = true;
                                 }
+                                continue;
+                            }
+
+                            // If FillOnMaximise is off, fall back to Windows' own native auto-hide (the taskbar
+                            // slides off-screen and pops back up on hover) whenever a fullscreen/maximised window
+                            // is covering this taskbar's monitor, then switch it back once nothing needs it hidden.
+                            bool shouldAutoHideForFullscreen = Taskbar.TaskbarShouldAutoHideForFullscreen(taskbars[current].TaskbarHwnd, settings);
+                            if (shouldAutoHideForFullscreen != taskbars[current].FullscreenAutoHidden)
+                            {
+                                Taskbar.SetTaskbarState(shouldAutoHideForFullscreen ? LocalPInvoke.AppBarStates.AutoHide : LocalPInvoke.AppBarStates.AlwaysOnTop, taskbars[current].TaskbarHwnd);
+                                taskbars[current].FullscreenAutoHidden = shouldAutoHideForFullscreen;
+                                if (shouldAutoHideForFullscreen)
+                                {
+                                    // Hand the taskbar fully back to its normal, uncropped state before stepping
+                                    // out of the way below - our own region crop would otherwise leave nothing
+                                    // for Explorer's hover-to-reveal hit-test to land on once it's slid off-screen.
+                                    Taskbar.ResetTaskbar(taskbars[current], settings);
+                                }
+                                else
+                                {
+                                    // Force a clean re-crop next cycle now that Explorer has handed control back.
+                                    taskbars[current].Ignored = true;
+                                    // Turning its own native auto-hide back off makes Explorer recompute the work
+                                    // area for itself, reserving its normal taskbar-height strip again - which
+                                    // undoes Dynamic mode's "don't reserve that space" setting from earlier. Explorer
+                                    // does that recompute asynchronously just after handling ABM_SETSTATE, so a short
+                                    // wait first keeps our re-apply from being clobbered by it landing right after us.
+                                    System.Threading.Thread.Sleep(100);
+                                    mw.AutoHide(false, taskbars);
+                                }
+                            }
+
+                            if (taskbars[current].FullscreenAutoHidden)
+                            {
+                                // Explorer owns the slide-out/reveal animation entirely while this is active - our
+                                // own opacity fade, extended-style, and SetWindowRgn management (below) would fight
+                                // it every ~100ms and can block the reveal from ever completing. Leave it alone.
                                 continue;
                             }
 

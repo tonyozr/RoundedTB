@@ -88,6 +88,22 @@ namespace RoundedTB
             msgData.uEdge = 0x3;
             SHAppBarMessage((UInt32)AppBarMessages.SetPos, ref msgData);
         }
+
+        /// <summary>
+        /// Re-registers a window as an appbar (undoes MakeAppbarSad) and reserves the given rect for it,
+        /// so Windows goes back to excluding that space from the work area.
+        /// </summary>
+        public static void RestoreAppbar(IntPtr hwnd, LocalPInvoke.RECT rc)
+        {
+            APPBARDATA msgData = new APPBARDATA();
+            msgData.cbSize = (UInt32)Marshal.SizeOf(msgData);
+            msgData.hWnd = hwnd;
+            SHAppBarMessage((UInt32)AppBarMessages.New, ref msgData);
+
+            msgData.uEdge = 0x3; // ABE_BOTTOM - RoundedTB only supports the default bottom-docked taskbar anyway
+            msgData.rc = rc;
+            SHAppBarMessage((UInt32)AppBarMessages.SetPos, ref msgData);
+        }
     }
 }
 

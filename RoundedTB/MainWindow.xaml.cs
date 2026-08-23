@@ -45,9 +45,14 @@ namespace RoundedTB
         public int numberToForceRefresh = 0;
         public bool isCentred = false;
         public bool isAlreadyRunning = false;
+        public bool appBarReservationRemoved = false; // true while Dynamic mode has told Windows to stop reserving space for the taskbar
         public Background background;
         public Interaction interaction;
         private HwndSource source;
+        private IntPtr windowEventHook = IntPtr.Zero;
+        // Kept as a field so the delegate isn't garbage-collected while the unmanaged hook still holds a
+        // reference to it - a locally-scoped delegate would eventually get collected and crash the callback.
+        private LocalPInvoke.WinEventDelegate windowEventProc;
         public int selectedSegment = 0; // 0 = Simple, 1 = AppList, 2 = Tray, 3 = Widgets
         public int version = -1;
         /// <summary>
@@ -371,7 +376,7 @@ namespace RoundedTB
             }
         }
 
-        public void AutoHide(bool enabled, List<Types.Taskbar> taskbarDetails)
+        public void AutoHide(bool enabled, List<Types.Taskbar> taskbarDetails, bool forceReserveSpace = false)
         {
             int workingHeight = Screen.PrimaryScreen.WorkingArea.Height;
             int boundsHeight = Screen.PrimaryScreen.Bounds.Height;
@@ -416,8 +421,18 @@ namespace RoundedTB
                     {
                         taskbarHeight = taskbar.TaskbarRect.Bottom - taskbar.TaskbarRect.Top;
                         LocalPInvoke.RECT workArea = display.MonitorArea;
-                        workArea.Bottom = workArea.Bottom - taskbarHeight;
-                        Interaction.SetWorkspace(workArea);
+                        // In Dynamic mode the taskbar visually only uses the middle of the screen, so don't reserve
+                        // the full strip for it - this lets maximised/resized windows use that freed-up space instead
+                        // of leaving a taskbar-sized gap. forceReserveSpace overrides this (used when shutting down,
+                        // to always leave the desktop in the normal, taskbar-reserved state).
+                        bool reservingSpace = !activeSettings.IsDynamic || forceReserveSpace;
+                        if (reservingSpace)
+                        {
+                            workArea.Bottom = workArea.Bottom - taskbarHeight;
+                        }
+                        // Skip the broadcast when freeing up space (see SetWorkspace) - otherwise Explorer notices
+                        // and immediately reasserts its own reserved rect, undoing this within moments.
+                        Interaction.SetWorkspace(workArea, reservingSpace);
                     }
                 }
             }
@@ -469,6 +484,15 @@ namespace RoundedTB
             activeSettings.FillOnMaximise = (bool)fillMaximisedCheckBox.IsChecked;
             activeSettings.FillOnTaskSwitch = (bool)fillAltTabCheckBox.IsChecked;
             activeSettings.ShowSegmentsOnHover = (bool)showSegmentsOnHoverCheckBox.IsChecked;
+
+            // Dynamic mode only visually uses the middle of the screen, so stop Windows reserving the whole
+            // taskbar strip for it - this lets maximised/resized windows use that freed-up space instead of
+            // leaving a taskbar-sized gap. Restore the reservation the moment Dynamic mode is turned back off.
+            if (activeSettings.IsDynamic != appBarReservationRemoved)
+            {
+                Taskbar.SetAppBarReservation(taskbarDetails, !activeSettings.IsDynamic);
+                appBarReservationRemoved = activeSettings.IsDynamic;
+            }
 
             try
             {
@@ -532,7 +556,11 @@ namespace RoundedTB
             }
             else
             {
-
+                if (windowEventHook != IntPtr.Zero)
+                {
+                    LocalPInvoke.UnhookWinEvent(windowEventHook);
+                    windowEventHook = IntPtr.Zero;
+                }
 
                 try
                 {
@@ -553,11 +581,20 @@ namespace RoundedTB
                     foreach (var tbDeets in taskbarDetails)
                     {
                         Taskbar.ResetTaskbar(tbDeets, activeSettings);
+                        if (tbDeets.FullscreenAutoHidden)
+                        {
+                            Taskbar.SetTaskbarState(LocalPInvoke.AppBarStates.AlwaysOnTop, tbDeets.TaskbarHwnd);
+                        }
                     }
-                    if (activeSettings.AutoHide > 0)
+                    if (appBarReservationRemoved)
                     {
-                        AutoHide(false, taskbarDetails);
+                        Taskbar.SetAppBarReservation(taskbarDetails, true);
+                        appBarReservationRemoved = false;
                     }
+                    // Always force the desktop back into the normal, taskbar-reserved state on exit - even if
+                    // Dynamic mode had freed that space up and AutoHide was never turned on, so we never leave
+                    // the user's work area short of the taskbar's height after RoundedTB has closed.
+                    AutoHide(false, taskbarDetails, true);
                 }
                 catch (InvalidOperationException aaaa)
                 {
@@ -636,8 +673,12 @@ namespace RoundedTB
                 WshShell shellClass = new WshShell();
                 string rtbStartupLink = Path.Combine(shortcutFolder, "RoundedTB.lnk");
                 IWshShortcut shortcut = (IWshShortcut)shellClass.CreateShortcut(rtbStartupLink);
-                shortcut.TargetPath = Environment.GetCommandLineArgs()[0];
-                shortcut.IconLocation = Environment.GetCommandLineArgs()[0];
+                // Environment.GetCommandLineArgs()[0] can return RoundedTB.dll rather than RoundedTB.exe on
+                // .NET 6+ (the managed assembly path, not the native apphost) - Explorer can't launch a .dll at
+                // logon, so the shortcut would silently do nothing. MainModule.FileName is the actual host exe.
+                string exePath = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                shortcut.TargetPath = exePath;
+                shortcut.IconLocation = exePath;
                 shortcut.Arguments = "";
                 shortcut.Description = "Start RoundedTB";
                 shortcut.Save();
@@ -862,6 +903,47 @@ namespace RoundedTB
             Debug.WriteLine(System.Windows.Forms.Keys.J.GetHashCode());
             Visibility = Visibility.Hidden;
             Opacity = 1;
+
+            // Listen for windows appearing/disappearing anywhere on the desktop, so the background loop can be
+            // nudged to refresh right away instead of waiting to notice on its own - the taskbar's own native
+            // rects don't change when a running-but-unpinned app's icon appears or goes away (see UIA fallback
+            // in Taskbar.GetAppListVisualBounds), so without this a refresh could otherwise be delayed or missed.
+            windowEventProc = new LocalPInvoke.WinEventDelegate(OnGlobalWindowEvent);
+            windowEventHook = LocalPInvoke.SetWinEventHook(
+                LocalPInvoke.EVENT_OBJECT_CREATE,
+                LocalPInvoke.EVENT_OBJECT_HIDE,
+                IntPtr.Zero,
+                windowEventProc,
+                0,
+                0,
+                LocalPInvoke.WINEVENT_OUTOFCONTEXT | LocalPInvoke.WINEVENT_SKIPOWNPROCESS
+                );
+        }
+
+        /// <summary>
+        /// Fires whenever a window anywhere on the desktop is created, destroyed, shown, or hidden. Just marks
+        /// every known taskbar as needing a refresh - the background loop (already running regardless) picks
+        /// that up on its next tick and re-measures the applist properly, rather than us doing any work here.
+        /// </summary>
+        private void OnGlobalWindowEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint idEventThread, uint idEventTime)
+        {
+            if (idObject != LocalPInvoke.OBJID_WINDOW || idChild != LocalPInvoke.CHILDID_SELF || hwnd == IntPtr.Zero)
+            {
+                // Only care about top-level windows themselves, not their internal controls/menus/etc, which
+                // fire this same event range constantly and would otherwise make this a lot noisier than needed.
+                return;
+            }
+
+            try
+            {
+                for (int i = 0; i < taskbarDetails.Count; i++)
+                {
+                    Types.Taskbar tb = taskbarDetails[i];
+                    tb.Ignored = true;
+                    taskbarDetails[i] = tb;
+                }
+            }
+            catch (Exception) { }
         }
 
         private void splitHelpButton_Click(object sender, RoutedEventArgs e)

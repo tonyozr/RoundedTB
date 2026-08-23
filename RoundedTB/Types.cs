@@ -22,6 +22,7 @@ namespace RoundedTB
             public bool Ignored { get; set; } // Specifies if the taskbar should be ignored when applying changes
             public bool TaskbarHidden { get; set; } // Specifies if this taskbar is currently hidden by RTB
             public bool TrayHidden { get; set; } // Specifies if the tray is currently hidden by RTB on this taskbar
+            public bool FullscreenAutoHidden { get; set; } // Specifies if RTB has switched this taskbar to native Windows auto-hide because of a fullscreen/maximised window and FillOnMaximise being off
             public int AppListWidth { get; set; } // Specifies the width of the app list
             public TaskbarEffect TaskbarEffectWindow { get; set; } // Unused clone to apply effects to the taskbar
         }

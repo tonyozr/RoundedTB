@@ -7,6 +7,7 @@ using Microsoft.Win32;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Threading;
 using Newtonsoft.Json;
 using System.Runtime.InteropServices;
@@ -134,6 +135,58 @@ namespace RoundedTB
         }
 
         /// <summary>
+        /// Gets the real visual left/right extent of the taskbar's icon list (pinned AND running-but-unpinned
+        /// apps) via UI Automation. GetWindowRect on the applist's native window doesn't grow to fit running
+        /// apps on this shell - the XAML-hosted taskbar composites their icons past its own declared bounds, so
+        /// only UI Automation (reading the actual rendered element tree) can see the true extent.
+        /// </summary>
+        /// <returns>
+        /// The visual bounds as a RECT (only Left/Right are meaningful), or null if UI Automation couldn't find
+        /// any icon buttons (e.g. it's briefly unavailable, or this isn't this kind of taskbar) - callers should
+        /// fall back to the native rect alone in that case.
+        /// </returns>
+        private static LocalPInvoke.RECT? GetAppListVisualBounds(IntPtr taskbarHwnd)
+        {
+            try
+            {
+                AutomationElement taskbarElement = AutomationElement.FromHandle(taskbarHwnd);
+                if (taskbarElement == null)
+                {
+                    return null;
+                }
+
+                PropertyCondition condition = new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.TaskListButtonAutomationPeer");
+                AutomationElementCollection buttons = taskbarElement.FindAll(TreeScope.Descendants, condition);
+
+                int left = int.MaxValue;
+                int right = int.MinValue;
+                foreach (AutomationElement button in buttons)
+                {
+                    Rect rect = button.Current.BoundingRectangle;
+                    if (rect.IsEmpty)
+                    {
+                        continue;
+                    }
+                    left = Math.Min(left, Convert.ToInt32(rect.Left));
+                    right = Math.Max(right, Convert.ToInt32(rect.Right));
+                }
+
+                if (left == int.MaxValue)
+                {
+                    return null;
+                }
+
+                return new LocalPInvoke.RECT { Left = left, Top = 0, Right = right, Bottom = 0 };
+            }
+            catch (Exception)
+            {
+                // UI Automation can throw for all sorts of transient reasons (element torn down mid-query, etc.) -
+                // callers treat null the same as "couldn't improve on the native rect", nothing more to do here.
+                return null;
+            }
+        }
+
+        /// <summary>
         /// Resets the specified taskbar.
         /// </summary>
         public static void ResetTaskbar(Types.Taskbar taskbar, Types.Settings settings)
@@ -154,6 +207,33 @@ namespace RoundedTB
             if (settings.CompositionCompat)
             {
                 Interaction.UpdateTranslucentTB(taskbar.TaskbarHwnd);
+            }
+        }
+
+        /// <summary>
+        /// Removes or restores each taskbar's reservation of screen space as a Windows appbar.
+        /// In Dynamic mode the taskbar visually only uses the middle of the screen, but Windows still
+        /// reserves the whole strip (so maximised/resized windows leave a gap the size of the full taskbar).
+        /// Removing the reservation lets windows use that space and sit behind/through the taskbar instead.
+        /// </summary>
+        /// <param name="reserved">true to have Windows reserve space for the taskbar again, false to free it up</param>
+        public static void SetAppBarReservation(List<Types.Taskbar> taskbars, bool reserved)
+        {
+            foreach (Types.Taskbar taskbar in taskbars)
+            {
+                if (taskbar.TaskbarHwnd == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                if (reserved)
+                {
+                    AppBars.RestoreAppbar(taskbar.TaskbarHwnd, taskbar.TaskbarRect);
+                }
+                else
+                {
+                    AppBars.MakeAppbarSad(taskbar.TaskbarHwnd);
+                }
             }
         }
 
@@ -215,12 +295,12 @@ namespace RoundedTB
                     Height = Convert.ToInt32(taskbar.TaskbarRect.Bottom - taskbar.TaskbarRect.Top - (settings.DynamicAppListLayout.MarginBottom * taskbar.ScaleFactor)) + 1
                 };
 
-                // Create an effective region to be applied to the taskbar for the applist
+                // Create an effective region to be applied to the taskbar for the applist when centred.
+                // Left is computed separately below (from the applist's real position), so it isn't set here.
                 Types.EffectiveRegion centredEffectiveRegion = new Types.EffectiveRegion
                 {
                     CornerRadius = Convert.ToInt32(settings.DynamicAppListLayout.CornerRadius * taskbar.ScaleFactor),
                     Top = Convert.ToInt32(settings.DynamicAppListLayout.MarginTop * taskbar.ScaleFactor),
-                    Left = Convert.ToInt32(settings.DynamicAppListLayout.MarginRight * taskbar.ScaleFactor) - 1,
                     Width = Convert.ToInt32(taskbar.TaskbarRect.Right - taskbar.TaskbarRect.Left - (settings.DynamicAppListLayout.MarginRight * taskbar.ScaleFactor)) + 1,
                     Height = Convert.ToInt32(taskbar.TaskbarRect.Bottom - taskbar.TaskbarRect.Top - (settings.DynamicAppListLayout.MarginBottom * taskbar.ScaleFactor)) + 1
                 };
@@ -244,7 +324,21 @@ namespace RoundedTB
                     Height = Convert.ToInt32(taskbar.TaskbarRect.Bottom - taskbar.TaskbarRect.Top - (settings.DynamicWidgetsLayout.MarginBottom * taskbar.ScaleFactor)) + 1
                 };
 
-                centredDistanceFromEdge = taskbar.TaskbarRect.Right - taskbar.AppListRect.Right - Convert.ToInt32(2 * taskbar.ScaleFactor);
+                // GetWindowRect on the applist (MSTaskSwWClass/ReBarWindow32) only reflects pinned icons on this
+                // shell - it does not grow to include running-but-unpinned apps, which the XAML-hosted taskbar
+                // composites past the native window's own declared bounds. Ask UI Automation for the real visual
+                // extent (it reads the actual rendered element tree) and widen out to that when it finds more than
+                // the native rect does; fall back to the native rect alone if UIA comes back empty for any reason.
+                int appListLeft = taskbar.AppListRect.Left;
+                int appListRight = taskbar.AppListRect.Right;
+                LocalPInvoke.RECT? appListVisualBounds = GetAppListVisualBounds(taskbar.TaskbarHwnd);
+                if (appListVisualBounds.HasValue)
+                {
+                    appListLeft = Math.Min(appListLeft, appListVisualBounds.Value.Left);
+                    appListRight = Math.Max(appListRight, appListVisualBounds.Value.Right);
+                }
+
+                centredDistanceFromEdge = taskbar.TaskbarRect.Right - appListRight - Convert.ToInt32(2 * taskbar.ScaleFactor);
 
                 // If on Windows 10, add an extra 20 logical pixels for the grabhandle
                 if (!settings.IsWindows11)
@@ -252,11 +346,31 @@ namespace RoundedTB
                     centredDistanceFromEdge -= Convert.ToInt32(20 * taskbar.ScaleFactor);
                 }
 
-                // Create region for if the taskbar is centred by take the right-to-right distance (centredDistanceFromEdge) off from both sides, as well as the margin
+                // Create region for if the taskbar is centred. The right edge hugs the applist's real right edge
+                // (via centredDistanceFromEdge, mirrored off the taskbar's right side). The left edge used to be
+                // derived the same way (mirroring centredDistanceFromEdge off the left side too), but that assumes
+                // the reserved space to the left of the applist (start/search/task view) is the same width as the
+                // reserved space to the right (tray/clock) - it almost never is. On top of that, the Start button
+                // is its own top-level sibling window (class "Start"), separate from the applist (MSTaskSwWClass),
+                // sitting immediately to its left and shifting with it in centred mode - AppListRect alone doesn't
+                // cover it. Use the real Start button position when it's found so it doesn't get clipped away.
                 if (settings.IsCentred)
                 {
+                    IntPtr hwndStart = LocalPInvoke.FindWindowExA(taskbar.TaskbarHwnd, IntPtr.Zero, "Start", null);
+                    int leftEdge = appListLeft;
+                    if (hwndStart != IntPtr.Zero && LocalPInvoke.GetWindowRect(hwndStart, out LocalPInvoke.RECT startRect) && startRect.Left != 0)
+                    {
+                        leftEdge = Math.Min(leftEdge, startRect.Left);
+                    }
+
+                    int centredLeft = leftEdge - taskbar.TaskbarRect.Left - Convert.ToInt32(settings.DynamicAppListLayout.MarginLeft * taskbar.ScaleFactor);
+                    if (centredLeft < 0)
+                    {
+                        centredLeft = 0;
+                    }
+
                     mainRegion = LocalPInvoke.CreateRoundRectRgn(
-                        centredDistanceFromEdge + centredEffectiveRegion.Left,
+                        centredLeft,
                         centredEffectiveRegion.Top,
                         centredEffectiveRegion.Width - centredDistanceFromEdge,
                         centredEffectiveRegion.Height,
@@ -527,40 +641,55 @@ namespace RoundedTB
         /// </returns>
         public static bool TaskbarShouldBeFilled(IntPtr taskbarHwnd, Types.Settings settings)
         {
+            return settings.FillOnMaximise && IsMaximisedWindowPresent(taskbarHwnd, settings);
+        }
+
+        /// <summary>
+        /// Checks if the given taskbar should switch to Windows' native auto-hide because a maximised/fullscreen
+        /// window is covering it and the user hasn't opted to have RTB fill the taskbar back in instead.
+        /// </summary>
+        public static bool TaskbarShouldAutoHideForFullscreen(IntPtr taskbarHwnd, Types.Settings settings)
+        {
+            // If RTB's own always-on auto-hide is already handling this taskbar, leave it alone.
+            return !settings.FillOnMaximise && settings.AutoHide < 1 && IsMaximisedWindowPresent(taskbarHwnd, settings);
+        }
+
+        /// <summary>
+        /// Checks if there's a maximised (or, on Windows 11, task-switcher) window covering the given taskbar's monitor.
+        /// </summary>
+        private static bool IsMaximisedWindowPresent(IntPtr taskbarHwnd, Types.Settings settings)
+        {
             bool retVal = false;
 
-            if (settings.FillOnMaximise)
+            // Attempt to check for if alt+tab/task switcher is open (Windows 11 only)
+            IntPtr topHwnd = LocalPInvoke.WindowFromPoint(new LocalPInvoke.POINT() { x = 0, y = 0 });
+            StringBuilder windowClass = new StringBuilder(1024);
+            try
             {
-                // Attempt to check for if alt+tab/task switcher is open (Windows 11 only)
-                IntPtr topHwnd = LocalPInvoke.WindowFromPoint(new LocalPInvoke.POINT() { x = 0, y = 0 });
-                StringBuilder windowClass = new StringBuilder(1024);
-                try
-                {
-                    LocalPInvoke.GetClassName(topHwnd, windowClass, 1024);
+                LocalPInvoke.GetClassName(topHwnd, windowClass, 1024);
 
-                    if (windowClass.ToString() == "XamlExplorerHostIslandWindow" && settings.FillOnTaskSwitch)
-                    {
-                        return true;
-                    }
+                if (windowClass.ToString() == "XamlExplorerHostIslandWindow" && settings.FillOnTaskSwitch)
+                {
+                    return true;
                 }
-                catch (Exception) { }
+            }
+            catch (Exception) { }
 
-                List<IntPtr> windowList = Interaction.GetTopLevelWindows();
-                foreach (IntPtr windowHwnd in windowList)
+            List<IntPtr> windowList = Interaction.GetTopLevelWindows();
+            foreach (IntPtr windowHwnd in windowList)
+            {
+                if (LocalPInvoke.IsWindowVisible(windowHwnd))
                 {
-                    if (LocalPInvoke.IsWindowVisible(windowHwnd))
+                    if (LocalPInvoke.MonitorFromWindow(taskbarHwnd, 2) == LocalPInvoke.MonitorFromWindow(windowHwnd, 2))
                     {
-                        if (LocalPInvoke.MonitorFromWindow(taskbarHwnd, 2) == LocalPInvoke.MonitorFromWindow(windowHwnd, 2))
+                        LocalPInvoke.DwmGetWindowAttribute(windowHwnd, LocalPInvoke.DWMWINDOWATTRIBUTE.Cloaked, out bool isCloaked, 0x4);
+                        if (!isCloaked)
                         {
-                            LocalPInvoke.DwmGetWindowAttribute(windowHwnd, LocalPInvoke.DWMWINDOWATTRIBUTE.Cloaked, out bool isCloaked, 0x4);
-                            if (!isCloaked)
+                            LocalPInvoke.WINDOWPLACEMENT lpwndpl = new LocalPInvoke.WINDOWPLACEMENT();
+                            LocalPInvoke.GetWindowPlacement(windowHwnd, ref lpwndpl);
+                            if (lpwndpl.ShowCmd == LocalPInvoke.ShowWindowCommands.ShowMaximized)
                             {
-                                LocalPInvoke.WINDOWPLACEMENT lpwndpl = new LocalPInvoke.WINDOWPLACEMENT();
-                                LocalPInvoke.GetWindowPlacement(windowHwnd, ref lpwndpl);
-                                if (lpwndpl.ShowCmd == LocalPInvoke.ShowWindowCommands.ShowMaximized)
-                                {
-                                    retVal = true;
-                                }
+                                retVal = true;
                             }
                         }
                     }
