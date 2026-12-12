@@ -37,6 +37,12 @@ namespace RoundedTB
                         break;
                     }
 
+                    // With no monitor connected there's nothing to draw on, so wait for one to come back
+                    else if (MonitorStuff.GetDisplays().Count == 0)
+                    {
+                        System.Threading.Thread.Sleep(500);
+                    }
+
                     // Primary loop for the running process
                     else
                     {
@@ -99,7 +105,7 @@ namespace RoundedTB
                         if (Taskbar.TaskbarCountOrHandleChanged(taskbars.Count, taskbars[0].TaskbarHwnd))
                         {
                             // Forcefully reset taskbars if the taskbar count or main taskbar handle has changed
-                            taskbars = Taskbar.GenerateTaskbarInfo();
+                            taskbars = Taskbar.RegenerateTaskbarInfo(taskbars);
                             Debug.WriteLine("Regenerating taskbar info");
                             if (settings.IsDynamic)
                             {
@@ -111,7 +117,7 @@ namespace RoundedTB
                         {
                             if (taskbars[current].TaskbarHwnd == IntPtr.Zero || taskbars[current].AppListHwnd == IntPtr.Zero)
                             {
-                                taskbars = Taskbar.GenerateTaskbarInfo();
+                                taskbars = Taskbar.RegenerateTaskbarInfo(taskbars);
                                 Debug.WriteLine("Regenerating taskbar info due to a missing handle");
                                 if (settings.IsDynamic)
                                 {
@@ -333,7 +339,17 @@ namespace RoundedTB
                 {
                     mw.interaction.AddLog(ex.Message);
                     mw.interaction.AddLog(ex.InnerException.Message);
-                    throw ex;
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Monitors being (dis)connected or Explorer rebuilding its taskbars can make any single pass
+                    // fail. BackgroundWorker would swallow the exception and silently stop this loop for good, so
+                    // skip this pass and try again once things have settled.
+                    Debug.WriteLine($"Background pass failed, retrying: {ex}");
+                    mw.interaction.AddLog(ex.ToString());
+                    infrequentCount = 0;
+                    System.Threading.Thread.Sleep(500);
                 }
             }
         }

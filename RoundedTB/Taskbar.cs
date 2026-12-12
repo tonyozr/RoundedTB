@@ -634,6 +634,30 @@ namespace RoundedTB
         }
 
         /// <summary>
+        /// Collects taskbar information again after the taskbars changed (e.g. a monitor was disconnected),
+        /// keeping track of which ones RTB had switched to native auto-hide so that still gets undone later.
+        /// </summary>
+        public static List<Types.Taskbar> RegenerateTaskbarInfo(List<Types.Taskbar> previous)
+        {
+            List<Types.Taskbar> current = GenerateTaskbarInfo();
+            bool wasAutoHidden = previous.Any(tb => tb.FullscreenAutoHidden);
+            foreach (Types.Taskbar taskbar in current)
+            {
+                Types.Taskbar old = previous.Find(tb => tb.TaskbarHwnd == taskbar.TaskbarHwnd);
+                taskbar.FullscreenAutoHidden = old != null && old.FullscreenAutoHidden;
+                taskbar.TaskbarHidden = old != null && old.TaskbarHidden;
+                taskbar.Ignored = old == null || old.Ignored; // Brand new taskbars always need their first redraw
+            }
+
+            // The auto-hidden taskbar itself is gone, so nothing would ever switch auto-hide back off
+            if (wasAutoHidden && !current.Any(tb => tb.FullscreenAutoHidden))
+            {
+                SetTaskbarState(LocalPInvoke.AppBarStates.AlwaysOnTop, current[0].TaskbarHwnd);
+            }
+            return current;
+        }
+
+        /// <summary>
         /// Checks if the given taskbar should be filled to the edge of the screen.
         /// </summary>
         /// <returns>

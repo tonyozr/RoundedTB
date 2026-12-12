@@ -377,8 +377,15 @@ namespace RoundedTB
 
         public void AutoHide(bool enabled, List<Types.Taskbar> taskbarDetails, bool forceReserveSpace = false)
         {
-            int workingHeight = Screen.PrimaryScreen.WorkingArea.Height;
-            int boundsHeight = Screen.PrimaryScreen.Bounds.Height;
+            // There may be no screen at all for a while when a monitor is unplugged or powered off
+            Screen primaryScreen = Screen.PrimaryScreen;
+            if (primaryScreen == null || taskbarDetails.Count == 0)
+            {
+                return;
+            }
+
+            int workingHeight = primaryScreen.WorkingArea.Height;
+            int boundsHeight = primaryScreen.Bounds.Height;
             int taskbarHeight = taskbarDetails[0].TaskbarRect.Bottom - taskbarDetails[0].TaskbarRect.Top;
             bool workAreaMisconfigured = false;
 
@@ -936,11 +943,11 @@ namespace RoundedTB
 
             try
             {
-                for (int i = 0; i < taskbarDetails.Count; i++)
+                // Only touch the items, never the list itself: assigning to an index counts as modifying the
+                // list, which makes any foreach over it on the background thread throw.
+                foreach (Types.Taskbar tb in taskbarDetails)
                 {
-                    Types.Taskbar tb = taskbarDetails[i];
                     tb.Ignored = true;
-                    taskbarDetails[i] = tb;
                 }
             }
             catch (Exception) { }
