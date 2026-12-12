@@ -24,6 +24,8 @@ namespace RoundedTB
         public AboutWindow()
         {
             InitializeComponent();
+            // Close only this window - by default the title bar's close button would exit the whole app
+            aboutTitleBar.CloseActionOverride = (_, _) => Close();
             WPFUI.Background.Manager.Apply(WPFUI.Background.BackgroundType.Mica, this);
         }
 

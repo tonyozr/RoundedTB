@@ -69,6 +69,9 @@ namespace RoundedTB
 
             InitializeComponent();
 
+            // With ApplicationNavigation on, the title bar's close button exits the whole app without OnClosing
+            // being able to cancel it. Close just this window instead, which OnClosing turns into hiding to tray.
+            mainTitleBar.CloseActionOverride = (_, _) => Close();
 
             // Check OS build, as behaviours rather-annoyingly differ between Windows 11 and Windows 10
             RegistryKey registryKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
