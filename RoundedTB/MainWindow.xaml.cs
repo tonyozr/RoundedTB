@@ -1,5 +1,4 @@
-﻿using IWshRuntimeLibrary;
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -670,9 +669,10 @@ namespace RoundedTB
                 {
                     Directory.CreateDirectory(shortcutFolder);
                 }
-                WshShell shellClass = new WshShell();
+                // Late-bound COM: a COMReference would break "dotnet build" (MSB4803).
+                dynamic shellClass = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
                 string rtbStartupLink = Path.Combine(shortcutFolder, "RoundedTB.lnk");
-                IWshShortcut shortcut = (IWshShortcut)shellClass.CreateShortcut(rtbStartupLink);
+                dynamic shortcut = shellClass.CreateShortcut(rtbStartupLink);
                 // Environment.GetCommandLineArgs()[0] can return RoundedTB.dll rather than RoundedTB.exe on
                 // .NET 6+ (the managed assembly path, not the native apphost) - Explorer can't launch a .dll at
                 // logon, so the shortcut would silently do nothing. MainModule.FileName is the actual host exe.
