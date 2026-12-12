@@ -238,6 +238,61 @@ namespace RoundedTB
         }
 
         /// <summary>
+        /// Makes sure the taskbar is a layered window, which the opacity handling relies on.
+        /// ResetTaskbar strips the style, so it has to be put back once RTB takes the taskbar over again.
+        /// </summary>
+        public static void EnsureLayered(IntPtr taskbarHwnd)
+        {
+            int style = LocalPInvoke.GetWindowLong(taskbarHwnd, LocalPInvoke.GWL_EXSTYLE).ToInt32();
+            if ((style & LocalPInvoke.WS_EX_LAYERED) != LocalPInvoke.WS_EX_LAYERED)
+            {
+                LocalPInvoke.SetWindowLong(taskbarHwnd, LocalPInvoke.GWL_EXSTYLE, style | LocalPInvoke.WS_EX_LAYERED);
+                LocalPInvoke.SetLayeredWindowAttributes(taskbarHwnd, 0, 255, LocalPInvoke.LWA_ALPHA);
+            }
+        }
+
+        /// <summary>
+        /// Merges a region into mainRegion and frees it. If either region is missing or the merge fails,
+        /// mainRegion is freed and set to IntPtr.Zero so that a broken region never reaches the taskbar.
+        /// </summary>
+        private static void MergeRegion(ref IntPtr mainRegion, IntPtr region)
+        {
+            bool merged = mainRegion != IntPtr.Zero && region != IntPtr.Zero
+                && LocalPInvoke.CombineRgn(mainRegion, mainRegion, region, 2) != 0;
+
+            if (region != IntPtr.Zero)
+            {
+                LocalPInvoke.DeleteObject(region);
+            }
+            if (!merged && mainRegion != IntPtr.Zero)
+            {
+                LocalPInvoke.DeleteObject(mainRegion);
+                mainRegion = IntPtr.Zero;
+            }
+        }
+
+        /// <summary>
+        /// Applies a region to a taskbar, leaving the current one in place if the new region is missing.
+        /// </summary>
+        /// <returns>
+        /// a bool indicating success.
+        /// </returns>
+        private static bool ApplyRegion(IntPtr taskbarHwnd, IntPtr region)
+        {
+            if (region == IntPtr.Zero)
+            {
+                return false;
+            }
+            if (LocalPInvoke.SetWindowRgn(taskbarHwnd, region, true) == 0)
+            {
+                // Windows only takes ownership of the region when the call succeeds
+                LocalPInvoke.DeleteObject(region);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
         /// Creates a basic region for a specific taskbar and applies it.
         /// </summary>
         /// <returns>
@@ -258,7 +313,10 @@ namespace RoundedTB
                 };
 
                 IntPtr region = LocalPInvoke.CreateRoundRectRgn(taskbarEffectiveRegion.Left, taskbarEffectiveRegion.Top, taskbarEffectiveRegion.Width, taskbarEffectiveRegion.Height, taskbarEffectiveRegion.CornerRadius, taskbarEffectiveRegion.CornerRadius);
-                LocalPInvoke.SetWindowRgn(taskbar.TaskbarHwnd, region, true);
+                if (!ApplyRegion(taskbar.TaskbarHwnd, region))
+                {
+                    return false;
+                }
                 if (settings.CompositionCompat)
                 {
                     Interaction.UpdateTranslucentTB(taskbar.TaskbarHwnd);
@@ -282,7 +340,6 @@ namespace RoundedTB
             try
             {
                 IntPtr mainRegion;
-                IntPtr workingRegion = LocalPInvoke.CreateRoundRectRgn(1, 1, 1, 1, 0, 0);
                 int centredDistanceFromEdge = 0;
 
                 // Create an effective region to be applied to the taskbar for the applist
@@ -405,8 +462,7 @@ namespace RoundedTB
                         trayEffectiveRegion.CornerRadius
                         );
 
-                    LocalPInvoke.CombineRgn(workingRegion, trayRegion, mainRegion, 2);
-                    mainRegion = workingRegion;
+                    MergeRegion(ref mainRegion, trayRegion);
                 }
 
                 if (settings.ShowWidgets)
@@ -420,12 +476,14 @@ namespace RoundedTB
                         widgetsEffectiveRegion.CornerRadius
                         );
 
-                    LocalPInvoke.CombineRgn(workingRegion, widgetsRegion, mainRegion, 2);
-                    mainRegion = workingRegion;
+                    MergeRegion(ref mainRegion, widgetsRegion);
                 }
 
                 // Apply the final region to the taskbar
-                LocalPInvoke.SetWindowRgn(taskbar.TaskbarHwnd, mainRegion, true);
+                if (!ApplyRegion(taskbar.TaskbarHwnd, mainRegion))
+                {
+                    return false;
+                }
                 if (settings.CompositionCompat)
                 {
                     Interaction.UpdateTranslucentTB(taskbar.TaskbarHwnd);
@@ -565,12 +623,7 @@ namespace RoundedTB
                 TaskbarRes = $"{rectMain.Right - rectMain.Left} x {rectMain.Bottom - rectMain.Top}",
                 Ignored = false
             });
-            int style = LocalPInvoke.GetWindowLong(hwndMain, LocalPInvoke.GWL_EXSTYLE).ToInt32();
-            if ((style & LocalPInvoke.WS_EX_LAYERED) != LocalPInvoke.WS_EX_LAYERED)
-            {
-                LocalPInvoke.SetWindowLong(hwndMain, LocalPInvoke.GWL_EXSTYLE, LocalPInvoke.GetWindowLong(hwndMain, LocalPInvoke.GWL_EXSTYLE).ToInt32() ^ LocalPInvoke.WS_EX_LAYERED);
-                LocalPInvoke.SetLayeredWindowAttributes(hwndMain, 0, 255, LocalPInvoke.LWA_ALPHA);
-            }
+            EnsureLayered(hwndMain);
 
 
 
@@ -617,12 +670,7 @@ namespace RoundedTB
                         TaskbarRes = $"{rectCurrent.Right - rectCurrent.Left} x {rectCurrent.Bottom - rectCurrent.Top}",
                         Ignored = false
                     });
-                    style = LocalPInvoke.GetWindowLong(hwndCurrent, LocalPInvoke.GWL_EXSTYLE).ToInt32();
-                    if ((style & LocalPInvoke.WS_EX_LAYERED) != LocalPInvoke.WS_EX_LAYERED)
-                    {
-                        LocalPInvoke.SetWindowLong(hwndCurrent, LocalPInvoke.GWL_EXSTYLE, LocalPInvoke.GetWindowLong(hwndCurrent, LocalPInvoke.GWL_EXSTYLE).ToInt32() ^ LocalPInvoke.WS_EX_LAYERED);
-                        LocalPInvoke.SetLayeredWindowAttributes(hwndCurrent, 0, 255, LocalPInvoke.LWA_ALPHA);
-                    }
+                    EnsureLayered(hwndCurrent);
                 }
             }
 

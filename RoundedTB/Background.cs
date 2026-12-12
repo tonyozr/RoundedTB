@@ -177,6 +177,9 @@ namespace RoundedTB
                                 continue;
                             }
 
+                            // ResetTaskbar strips the layered style while the taskbar is filled or natively auto-hidden
+                            Taskbar.EnsureLayered(taskbars[current].TaskbarHwnd);
+
                             // Showhide tray on hover
                             if (settings.ShowSegmentsOnHover)
                             {
@@ -278,8 +281,8 @@ namespace RoundedTB
                             {
                                 int animSpeed = 15;
                                 byte taskbarOpacity = 0;
-                                LocalPInvoke.GetLayeredWindowAttributes(taskbars[current].TaskbarHwnd, out _, out taskbarOpacity, out _);
-                                if (taskbarOpacity < 255)
+                                // A failed read leaves the opacity at 0, which must not be mistaken for a faded-out taskbar
+                                if (LocalPInvoke.GetLayeredWindowAttributes(taskbars[current].TaskbarHwnd, out _, out taskbarOpacity, out _) && taskbarOpacity < 255)
                                 {
                                     int style = LocalPInvoke.GetWindowLong(taskbars[current].TaskbarHwnd, LocalPInvoke.GWL_EXSTYLE).ToInt32();
                                     if ((style & LocalPInvoke.WS_EX_TRANSPARENT) == LocalPInvoke.WS_EX_TRANSPARENT)
@@ -312,7 +315,10 @@ namespace RoundedTB
                                     taskbars[current].TaskbarRect = newTaskbar.TaskbarRect;
                                     taskbars[current].AppListRect = newTaskbar.AppListRect;
                                     taskbars[current].TrayRect = newTaskbar.TrayRect;
-                                    Taskbar.UpdateSimpleTaskbar(taskbars[current], settings);
+                                    if (!Taskbar.UpdateSimpleTaskbar(taskbars[current], settings))
+                                    {
+                                        taskbars[current].Ignored = true; // Retry next pass
+                                    }
                                     mw.interaction.AddLog($"Updated taskbar {current} simply");
                                 }
                                 else
@@ -323,7 +329,10 @@ namespace RoundedTB
                                         taskbars[current].TaskbarRect = newTaskbar.TaskbarRect;
                                         taskbars[current].AppListRect = newTaskbar.AppListRect;
                                         taskbars[current].TrayRect = newTaskbar.TrayRect;
-                                        Taskbar.UpdateDynamicTaskbar(taskbars[current], settings);
+                                        if (!Taskbar.UpdateDynamicTaskbar(taskbars[current], settings))
+                                        {
+                                            taskbars[current].Ignored = true; // Retry next pass
+                                        }
                                         mw.interaction.AddLog($"Updated taskbar {current} dynamically");
                                     }
                                 }
